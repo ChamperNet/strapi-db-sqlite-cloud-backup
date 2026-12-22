@@ -1,6 +1,6 @@
 {
   "name": "strapi-db-sqlite-cloud-backup",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Back up Strapi SQLite databases and optional directories to the cloud",
   "files": ["backup.js", "cli.js", "folder.js", "yandex.js", "ecosystem.config.js", "template.env"],
   "type": "module",

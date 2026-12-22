@@ -7,7 +7,7 @@ Back up a Strapi SQLite file to Yandex Disk and/or Google Drive. Optionally arch
 Use Node.js 18+ in a dedicated backup working directory. Run commands there so that `.env`, `backups/` and relative database paths resolve consistently.
 
 ```sh
-npm install --save-exact strapi-db-sqlite-cloud-backup@0.3.0
+npm install --save-exact strapi-db-sqlite-cloud-backup@0.3.1
 npx strapi-db-sqlite-cloud-backup init
 ```
 
@@ -38,6 +38,20 @@ Both `run` and `node node_modules/strapi-db-sqlite-cloud-backup/backup.js run` c
 
 The database step copies a single file. For active SQLite databases including WAL mode, supply a consistent snapshot produced with SQLite's online backup API or the sqlite3 shell's `.backup` command. Keep existing snapshot and verification scripts.
 
+## Yandex Disk transfer settings
+
+These optional settings apply to both DB and directory uploads. They can be added to an existing service's `.env`. Restart a running directory scheduler to pick up changes.
+
+```dotenv
+YANDEX_UPLOAD_TIMEOUT_MS=1800000
+YANDEX_UPLOAD_RETRIES=2
+YANDEX_RETRY_DELAY_MS=5000
+```
+
+The defaults allow 30 minutes per PUT and two additional attempts. Use 0 retries for a single attempt. The initial delay doubles up to 60 seconds. Valid ranges are 1–2147483647 ms for the timeout, 0–10 retries and 1–60000 ms for the delay. Metadata requests have a separate 30-second timeout.
+
+After an upload, a connection loss or a name conflict, the service checks the exact remote path against the local file size and SHA-256. It polls up to three times to allow for delayed metadata. A match completes the transfer even if the PUT response was lost. A confirmed missing file after a transient failure allows a fresh upload URL and stream for the same file. Authentication failures, conflicts, unknown remote state and checksum mismatches never cause an overwrite. Only verified backups trigger rotation.
+
 ## Optional directory
 
 Requires a system `tar` with gzip support. Append these settings to the backup service's `.env` and adjust the absolute source path.
@@ -55,7 +69,7 @@ npx strapi-db-sqlite-cloud-backup folder
 
 This one-time command requires Yandex Disk and an enabled directory. It works without DB settings. Each run creates a full `folder-backup-<timestamp>.tar.gz` containing the directory **contents**, including hidden files. Nested symlinks are archived as links. Check that the path points to the actual data, that files are readable and that the source does not contain the working directory's `backups/`. Choose a quiet period because files can change during archiving.
 
-Allow local space for one compressed archive under `backups/`. The temporary archive is removed after success or failure. Uploads stream to `YANDEX_BACKUP_PATH` alongside the DB. After checking the uploaded size, the package prunes only matching numeric timestamp filenames of the same type. The default is seven directory archives. A failed upload or size check skips remote cleanup. Check Yandex Disk free space and trash separately.
+Allow local space for one compressed archive under `backups/`. The temporary archive is removed after success or failure. Uploads stream to `YANDEX_BACKUP_PATH` alongside the DB. After verifying the file, the package prunes only matching numeric timestamp filenames of the same type. The default is seven directory archives. Check Yandex Disk free space and trash separately.
 
 To verify a download, unpack it into an empty staging directory and compare it to the source before restoring.
 

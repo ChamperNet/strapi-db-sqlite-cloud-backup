@@ -20,6 +20,7 @@ function fixture(t) {
     DB_PATH: '.', DB_NAME: 'data.db', YANDEX_DISK_ENABLED: 'true',
     YANDEX_TOKEN: 'test', YANDEX_BACKUP_PATH: '/backups/demo/',
     FOLDER_BACKUP_ENABLED: 'true', FOLDER_BACKUP_PATH: source, FOLDER_BACKUP_KEEP: '2',
+    YANDEX_RETRY_DELAY_MS: '1',
   }
   const run = (command, overrides = {}, entry = 'cli.js') => spawnSync(process.execPath,
     ['--import', script('fixtures/yandex.mjs'), script(entry), command],
@@ -82,12 +83,38 @@ for (const FAIL of ['put', 'size']) {
   })
 }
 
+for (const [FAIL, count, success] of [
+  ['lost', 1, true], ['retry', 2, true], ['link', 1, true], ['delayed', 1, true],
+  ['conflict', 1, true], ['missing', 3, false], ['unknown', 1, false],
+  ['corrupt', 1, false], ['forbidden', 1, false],
+]) {
+  test(`Yandex ${FAIL}: ${count} PUT(s), verified=${success}`, t => {
+    const { cwd, run, backups } = fixture(t)
+    const result = run(FAIL === 'lost' ? 'run' : 'folder', { FAIL, YANDEX_UPLOAD_TIMEOUT_MS: '2700000' })
+    assert.equal(result.status, success ? 0 : 1, result.stderr)
+    const attempts = fs.readFileSync(path.join(cwd, 'attempts'), 'utf8').trim().split('\n')
+    assert.equal(attempts.length, count)
+    assert.equal(new Set(attempts).size, 1)
+    assert.equal(fs.existsSync(path.join(cwd, 'deleted')), success)
+    assert.ok(!backups().some(f => f.startsWith('.folder-')))
+  })
+}
+
+test('zero retries still checks a lost response but makes only one PUT', t => {
+  const { cwd, run } = fixture(t)
+  const result = run('folder', { FAIL: 'missing', YANDEX_UPLOAD_RETRIES: '0' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /after 1 upload/)
+  assert.ok(!fs.existsSync(path.join(cwd, 'deleted')))
+})
+
 test('disabled by default, rejects invalid paths, recursion and unsafe limits', t => {
   const { cwd, run } = fixture(t)
   for (const [variable, value] of [
     ['FOLDER_BACKUP_ENABLED', undefined], ['FOLDER_BACKUP_PATH', 'relative'],
     ['FOLDER_BACKUP_PATH', cwd], ['FOLDER_BACKUP_PATH', path.join(cwd, 'data.db')],
     ['FOLDER_BACKUP_KEEP', '0'], ['YANDEX_DISK_ENABLED', 'false'],
+    ['YANDEX_UPLOAD_TIMEOUT_MS', '0'], ['YANDEX_UPLOAD_RETRIES', '-1'], ['YANDEX_RETRY_DELAY_MS', 'NaN'],
   ]) {
     const result = run('folder', { [variable]: value })
     assert.equal(result.status, 1)
