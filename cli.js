@@ -4,15 +4,15 @@ import { Command } from 'commander'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { config } from 'dotenv'
-import { backupDatabase } from './backup.js'
+import { backupDatabase, logger } from './backup.js'
+import { backupFolder, scheduleFolder } from './folder.js'
 
 // Получаем путь к текущему файлу и директории
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const program = new Command()
-program.version('1.0.0')
+program.version(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version)
 
 program
   .command('init')
@@ -27,7 +27,6 @@ program
     const ecosystemTemplate = path.resolve(__dirname, 'ecosystem.config.js')
     const ecosystemPath = path.resolve(cwd, 'ecosystem.config.js')
 
-    const gitignoreTemplate = path.resolve(__dirname, '.gitignore')
     const gitignorePath = path.resolve(cwd, '.gitignore')
 
     // Create .env file
@@ -74,12 +73,21 @@ node_modules
 
 program
   .command('run')
-  .description('Run the backup script')
-  .action(() => {
-    console.log('Running the backup script...')
-    const cwd = process.cwd()
-    config({ path: path.resolve(cwd, '.env') }) // Load .env variables from the current working directory
-    backupDatabase() // Run backup
-  })
+  .description('Back up the database once')
+  .action(() => backupDatabase())
 
-program.parse(process.argv)
+program
+  .command('folder')
+  .description('Archive the configured directory and upload it to Yandex Disk once')
+  .action(() => backupFolder(logger))
+
+program
+  .command('schedule-folder')
+  .description('Run the independent directory backup scheduler')
+  .action(() => scheduleFolder(logger))
+
+program.parseAsync(process.argv).catch(err => {
+  logger.error(err.message)
+  console.error(err.message)
+  process.exitCode = 1
+})

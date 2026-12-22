@@ -1,20 +1,24 @@
 {
   "name": "strapi-db-sqlite-cloud-backup",
-  "version": "0.2.21",
-  "description": "Backup script for Strapi SQLite DB file",
+  "version": "0.3.0",
+  "description": "Back up Strapi SQLite databases and optional directories to the cloud",
+  "files": ["backup.js", "cli.js", "folder.js", "yandex.js", "ecosystem.config.js", "template.env"],
   "type": "module",
   "main": "backup.js",
   "bin": {
-    "strapi-db-sqlite-cloud-backup": "./cli.js"
+    "strapi-db-sqlite-cloud-backup": "cli.js"
   },
   "scripts": {
-    "backup:run": "node backup.js run"
+    "backup:run": "node backup.js run",
+    "backup:folder": "node cli.js folder",
+    "test": "node --test",
+    "prepublishOnly": "npm test"
   },
   "dependencies": {
-    "axios": "^1.7.2",
+    "axios": "^1.22.0",
     "commander": "^12.1.0",
+    "croner": "^11.2.0",
     "dotenv": "^16.4.5",
-    "fs": "^0.0.1-security",
     "googleapis": "^140.0.1",
     "winston": "^3.13.1"
   },
@@ -32,7 +36,7 @@
     "website": "champer.ru"
   },
   "engines": {
-    "node": ">=18.0.0 <=20.x.x",
+    "node": ">=18.0.0",
     "npm": ">=6.0.0"
   },
   "license": "MIT"

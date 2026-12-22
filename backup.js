@@ -5,8 +5,8 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { google } from 'googleapis';
-import axios from 'axios';
+import { fileURLToPath } from 'node:url';
+import { uploadToYandexDisk } from './yandex.js';
 import winston from 'winston';
 import { config } from 'dotenv';
 
@@ -21,7 +21,6 @@ const backupDir = path.resolve(cwd, 'backups');
 if (!fs.existsSync(backupDir)) {
   fs.mkdirSync(backupDir, { recursive: true });
 }
-const backupPath = path.resolve(backupDir, `backup-${Date.now()}.db`);
 
 // Paths to log files
 const errorLogPath = path.resolve(backupDir, 'errors.log');
@@ -38,7 +37,7 @@ const logFormat = winston.format.printf(
   });
 
 // Logger initialization
-const logger = winston.createLogger({
+export const logger = winston.createLogger({
   level: 'debug', // Set to 'debug' to see all messages
   format: winston.format.combine(
     winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
@@ -50,13 +49,12 @@ const logger = winston.createLogger({
   ],
 });
 
-logger.info('Starting backup process...');
-
 // Maximum number of backups
 const MAX_BACKUPS = 24;
 
 // Function to create a database backup
-export function backupDatabase() {
+export async function backupDatabase() {
+  const backupPath = path.resolve(backupDir, `backup-${Date.now()}.db`);
   logger.info('Backup database function started.');
 
   // Проверка наличия переменных окружения
@@ -71,32 +69,32 @@ export function backupDatabase() {
   const dbPath = path.resolve(cwd, process.env.DB_PATH, process.env.DB_NAME);
   logger.info(`Database path: ${dbPath}`);
 
-  fs.copyFile(dbPath, backupPath, (err) => {
-    if (err) {
-      logger.error(`Error when creating a database backup: ${err}`);
-      return;
+  await fs.promises.copyFile(dbPath, backupPath);
+  logger.info(`The database backup was created: ${backupPath}`);
+
+  const uploads = [];
+  if (process.env.GOOGLE_DRIVE_ENABLED === 'true') {
+    uploads.push(uploadToGoogleDrive(backupPath));
+  }
+  if (process.env.YANDEX_DISK_ENABLED === 'true') {
+    uploads.push(uploadToYandexDisk(backupPath, {
+      mimeType: 'application/x-sqlite3', pattern: /^backup-\d+\.db$/, keep: MAX_BACKUPS,
+    }, logger));
+  }
+  const results = await Promise.allSettled(uploads);
+  await manageBackups();
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      logger.error(`Database upload failed: ${result.reason.message}`);
     }
-
-    logger.info(`The database backup was created: ${backupPath}`);
-
-    // Upload to cloud storage
-    if (process.env.GOOGLE_DRIVE_ENABLED === 'true') {
-      logger.info('Uploading to Google Drive...');
-      uploadToGoogleDrive();
-    }
-
-    if (process.env.YANDEX_DISK_ENABLED === 'true') {
-      logger.info('Uploading to Yandex Disk...');
-      uploadToYandexDisk();
-    }
-
-    // Checking the number of backups
-    manageBackups();
-  });
+  }
+  if (results.some(result => result.status === 'rejected')) {
+    throw new Error('Database upload failed. See backups/errors.log');
+  }
 }
 
-// Function for uploading a file to Google Drive
-function uploadToGoogleDrive() {
+async function uploadToGoogleDrive(backupPath) {
+  const { google } = await import('googleapis');
   const GOOGLE_DRIVE_FOLDER_ID = process.env.GOOGLE_DRIVE_FOLDER_ID;
   const GOOGLE_CREDENTIALS_PATH = process.env.GOOGLE_CREDENTIALS_PATH;
 
@@ -104,9 +102,7 @@ function uploadToGoogleDrive() {
   logger.debug(`GOOGLE_CREDENTIALS_PATH: ${GOOGLE_CREDENTIALS_PATH}`);
 
   if (!GOOGLE_DRIVE_FOLDER_ID || !GOOGLE_CREDENTIALS_PATH) {
-    logger.error(
-      'Google Drive folder ID and credentials path must be defined in .env file');
-    return;
+    throw new Error('Google Drive folder ID and credentials path must be defined in .env file');
   }
 
   const GOOGLE_CREDENTIALS = JSON.parse(
@@ -129,155 +125,32 @@ function uploadToGoogleDrive() {
     body: fs.createReadStream(backupPath),
   };
 
-  drive.files.create(
-    {
-      resource: fileMetadata,
-      media,
-      fields: 'id',
-    },
-    (err, file) => {
-      if (err) {
-        logger.error(`Error when uploading file to Google Drive: ${err}`);
-      } else {
-        logger.info(`File uploaded to Google Drive with ID: ${file.data.id}`);
-      }
-    },
-  );
+  const file = await drive.files.create({ requestBody: fileMetadata, media, fields: 'id' });
+  logger.info(`File uploaded to Google Drive with ID: ${file.data.id}`);
 }
-
-// Function for uploading a file to Yandex Disk
-// Функция для загрузки и управления бэкапами на Яндекс.Диске
-async function uploadToYandexDisk () {
-  const YANDEX_TOKEN = process.env.YANDEX_TOKEN
-  const fileName = path.basename(backupPath)
-  const cloudPath = process.env.YANDEX_BACKUP_PATH
-
-  logger.debug(`[YANDEX] Backup path: ${cloudPath}`)
-
-  if (!YANDEX_TOKEN || !cloudPath) {
-    logger.error('Yandex Disk token and backup path must be defined in .env file')
-    return
-  }
-
-  // Getting all backups from Yandex Disk
-  async function getAllYandexBackups () {
-    const allItems = []
-    let nextHref = `https://cloud-api.yandex.net/v1/disk/resources?path=${encodeURIComponent(cloudPath)}&limit=1000`
-
-    while (nextHref) {
-      const response = await axios.get(nextHref, {
-        headers: { Authorization: `OAuth ${YANDEX_TOKEN}` }
-      })
-
-      const embedded = response.data._embedded
-      const items = embedded?.items || []
-      allItems.push(...items)
-
-      nextHref = embedded?.next || null
-    }
-
-    return allItems.filter(item =>
-      item.name.startsWith('backup-') && item.name.endsWith('.db')
-    )
-  }
-
-  try {
-    // Getting upload URL
-    const uploadUrlRes = await axios.get(
-      'https://cloud-api.yandex.net/v1/disk/resources/upload', {
-        params: {
-          path: `${cloudPath}/${fileName}`,
-          overwrite: 'true',
-        },
-        headers: {
-          Authorization: `OAuth ${YANDEX_TOKEN}`,
-        },
-      })
-
-    if (uploadUrlRes.status !== 200) {
-      throw new Error(`Unexpected response status: ${uploadUrlRes.status}`)
-    }
-
-    const uploadUrl = uploadUrlRes.data.href
-
-    // Uploading the file
-    const fileStream = fs.createReadStream(backupPath)
-    const uploadResponse = await axios.put(uploadUrl, fileStream, {
-      headers: {
-        'Content-Type': 'application/x-sqlite3',
-      },
-    })
-
-    if (uploadResponse.status !== 201 && uploadResponse.status !== 200) {
-      throw new Error(`Unexpected upload response status: ${uploadResponse.status}`)
-    }
-
-    logger.info(`[YANDEX] File uploaded successfully: ${fileName}`)
-
-    // Manage backups
-    const allBackups = await getAllYandexBackups()
-    logger.info(`[YANDEX] Found ${allBackups.length} backups on Yandex Disk`)
-
-    if (allBackups.length > MAX_BACKUPS) {
-      const sorted = allBackups.sort((a, b) => new Date(a.created) - new Date(b.created))
-      const toDelete = sorted.slice(0, allBackups.length - MAX_BACKUPS)
-
-      for (const file of toDelete) {
-        try {
-          await axios.delete('https://cloud-api.yandex.net/v1/disk/resources', {
-            params: { path: `${cloudPath}/${file.name}` },
-            headers: { Authorization: `OAuth ${YANDEX_TOKEN}` }
-          })
-          logger.info(`[YANDEX] Deleted old backup: ${file.name}`)
-        } catch (err) {
-          logger.error(`[YANDEX] Failed to delete ${file.name}: ${err.message}`)
-        }
-      }
-    }
-
-  } catch (err) {
-    logger.error(`[YANDEX] Error uploading backup: ${err.message}`, {
-      response: err.response?.data || null
-    })
-  }
-}
-
 
 // Function to manage the number of backups
-function manageBackups() {
-  logger.info('Managing backups...');
-  fs.readdir(backupDir, (err, files) => {
-    if (err) {
-      logger.error(`Error reading backup directory: ${err}`);
-      return;
+async function manageBackups() {
+  const entries = await fs.promises.readdir(backupDir, { withFileTypes: true });
+  const backups = entries.filter(entry => entry.isFile() && /^backup-\d+\.db$/.test(entry.name));
+  // The timestamp in the name is the creation time, independent of copied metadata.
+  backups.sort((a, b) => parseInt(b.name.slice(7)) - parseInt(a.name.slice(7)));
+  for (const entry of backups.slice(MAX_BACKUPS)) {
+    try {
+      await fs.promises.unlink(path.join(backupDir, entry.name));
+      logger.info(`Deleted old backup: ${entry.name}`);
+    } catch (err) {
+      logger.error(`Could not delete ${entry.name}: ${err.message}`);
     }
-
-    const backups = files.filter(
-      file => file.startsWith('backup-') && file.endsWith('.db')).
-      map(file => ({
-        file, time: fs.statSync(path.join(backupDir, file)).
-          mtime.
-          getTime(),
-      })).
-      sort((a, b) => a.time - b.time);
-
-    if (backups.length > MAX_BACKUPS) {
-      const backupsToDelete = backups.slice(0, backups.length - MAX_BACKUPS);
-      backupsToDelete.forEach((backup) => {
-        fs.unlink(path.join(backupDir, backup.file), (err) => {
-          if (err) {
-            logger.error(`Error when deleting old backup: ${err}`);
-          } else {
-            logger.info(`Old backups was deleted: ${backup.file}`);
-          }
-        });
-      });
-    }
-  });
+  }
 }
 
 // Run the backup function if the file is executed directly
-if (process.argv.includes('run')) {
-  logger.info('Running the backup script via pm2...');
-  backupDatabase();
+// PM2 fork mode puts its own ProcessContainerFork.js in argv[1].
+const isEntry = file => file && fs.existsSync(file) && fs.realpathSync(file) === fileURLToPath(import.meta.url);
+if (process.argv[2] === 'run' && (isEntry(process.argv[1]) || isEntry(process.env.pm_exec_path))) {
+  backupDatabase().catch(err => {
+    logger.error(err.message);
+    process.exitCode = 1;
+  });
 }
